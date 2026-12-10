@@ -5,7 +5,6 @@ use glob::glob;
 use image::ImageDecoder;
 use rand::seq::{IndexedRandom, SliceRandom};
 use rand::{RngExt, rng};
-use std::any::Any;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -84,7 +83,7 @@ impl SourceStats {
 
 /// Unified trait for any image source.
 #[async_trait]
-pub trait ImageSource: Send + Sync + Any {
+pub trait ImageSource: Send + Sync {
     /// Return the next image whose orientation matches or `Ok(None)` if none
     /// can be produced right now. Implementors should make a bounded effort per call.
     async fn next(&self, desired: Orientation) -> Result<Option<ImageMeta>>;
@@ -97,6 +96,10 @@ pub trait ImageSource: Send + Sync + Any {
     /// Default implementation is a no-op returning Ok(false).
     fn remove_asset_from_cache(&self, _asset_id: &str) -> Result<bool> {
         Ok(false)
+    }
+    /// Re-list the source now instead of waiting for its refresh interval.
+    async fn refresh(&self) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -228,13 +231,6 @@ impl ImmichImageSource {
         })
     }
 
-    pub async fn refresh(&self) -> Result<()> {
-        // force next call to list to actually list now
-        self.last_list
-            .store(0, std::sync::atomic::Ordering::Relaxed);
-        self.list_if_needed().await
-    }
-
     async fn list_if_needed(&self) -> Result<()> {
         if self.cfg.base_url.is_none() {
             return Ok(());
@@ -359,11 +355,16 @@ impl ImmichImageSource {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     crate::metrics::record_source_error(&self.source_id, "search");
-                    tracing::warn!(source = %self.source_id, %status, body=%text, "immich search assets failed for filter");
-                    break; // stop paging for this filter
+                    bail!("immich search assets failed: {status}: {text}");
                 }
 
-                let items = resp.json::<serde_json::Value>().await.unwrap_or_default();
+                let items = match resp.json::<serde_json::Value>().await {
+                    Ok(items) => items,
+                    Err(e) => {
+                        crate::metrics::record_source_error(&self.source_id, "search");
+                        return Err(e).context("immich search assets: invalid response");
+                    }
+                };
                 let assets_obj = items.get("assets");
                 let arr = assets_obj
                     .and_then(|v| v.get("items"))
@@ -485,7 +486,6 @@ impl ImmichImageSource {
             "Completed all Immich metadata searches"
         );
 
-        // Only update last_list timestamp on successful completion of all searches
         *self.entries.write() = all_entries;
         self.last_list
             .store(now, std::sync::atomic::Ordering::Relaxed);
@@ -495,8 +495,16 @@ impl ImmichImageSource {
 
 #[async_trait]
 impl ImageSource for ImmichImageSource {
+    async fn refresh(&self) -> Result<()> {
+        self.last_list
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.list_if_needed().await
+    }
+
     async fn next(&self, desired: Orientation) -> Result<Option<ImageMeta>> {
-        self.list_if_needed().await.ok();
+        if let Err(e) = self.list_if_needed().await {
+            tracing::warn!(source = %self.source_id, error = %format!("{e:#}"), "immich listing failed; keeping cached assets");
+        }
         let snapshot: Vec<(String, Orientation, serde_json::Value)> =
             { self.entries.read().clone() };
         if snapshot.is_empty() {
@@ -684,7 +692,6 @@ fn next_page_param(assets: &serde_json::Value) -> Option<(&'static str, serde_js
         .map(|page| ("page", page))
 }
 
-/// Factory creating concrete sources from config enum.
 /// Factory creating a concrete boxed `ImageSource` from a typed config enum value.
 /// `id` is the source's key in the config, used to label its metrics.
 pub fn build_source(id: &str, src: &Source) -> Result<Box<dyn ImageSource>> {
@@ -705,6 +712,45 @@ pub fn build_source(id: &str, src: &Source) -> Result<Box<dyn ImageSource>> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Arc;
+
+    /// Fake Immich search endpoint answering successive requests with the given responses.
+    async fn immich(responses: Vec<(u16, &'static str)>) -> String {
+        let n = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new().route(
+            "/api/search/metadata",
+            axum::routing::post(move || {
+                let i = n.fetch_add(1, AtomicOrdering::SeqCst);
+                let (status, body) = responses[i.min(responses.len() - 1)];
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), body) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_keeps_the_cached_assets() {
+        let one_asset = r#"{"assets":{"items":[{"id":"a1"}],"nextPage":null}}"#;
+        let url = immich(vec![(200, one_asset), (500, "boom"), (200, "not json")]).await;
+        let cfg = ImmichSource {
+            base_url: Some(url),
+            ..Default::default()
+        };
+        let src: Arc<dyn ImageSource> =
+            Arc::from(build_source("test-immich", &Source::Immich { immich: Some(cfg) }).unwrap());
+
+        src.refresh().await.unwrap();
+        assert_eq!(src.stats().total, 1);
+
+        assert!(src.refresh().await.is_err());
+        assert_eq!(src.stats().total, 1);
+
+        assert!(src.refresh().await.is_err());
+        assert_eq!(src.stats().total, 1);
+    }
 
     #[test]
     fn next_page_is_sent_as_a_number() {

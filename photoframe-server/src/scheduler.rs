@@ -1,6 +1,6 @@
 use crate::metrics::{self, UpdateResult};
 use crate::{config, frame, sources};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono_tz::Tz;
 use rand::rng;
 use rand::seq::SliceRandom;
@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use tokio_cron_scheduler::{Job, JobScheduler};
 use tracing::info;
 
-type SharedImageSource = Arc<Box<dyn sources::ImageSource>>;
+type SharedImageSource = Arc<dyn sources::ImageSource>;
 type SourcesMap = HashMap<String, SharedImageSource>;
 type SharedSourcesMap = Arc<RwLock<SourcesMap>>;
 
@@ -58,7 +58,7 @@ impl FrameScheduler {
             match sources::build_source(id, src_cfg) {
                 Ok(built) => {
                     metrics::init_source(id);
-                    map.insert(id.clone(), Arc::new(built));
+                    map.insert(id.clone(), Arc::from(built));
                 }
                 Err(e) => {
                     tracing::warn!(source = %id, error = %e, "failed to build source");
@@ -236,13 +236,10 @@ impl FrameScheduler {
             let sources_guard = self.sources.read().await;
             sources_guard.get(source_id).cloned()
         };
-        if let Some(src) = source_arc
-            && let Some(im) =
-                (src.as_ref() as &dyn std::any::Any).downcast_ref::<sources::ImmichImageSource>()
-        {
-            im.refresh().await.ok();
+        match source_arc {
+            Some(src) => src.refresh().await,
+            None => bail!("unknown source {source_id}"),
         }
-        Ok(())
     }
 
     /// Remove an asset id from a source's in-memory cache (if present).
