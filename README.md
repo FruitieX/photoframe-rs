@@ -2,7 +2,9 @@
 
 Rust-based photo frame orchestration server for networked (e.g. Spectra E6 / multi‑color e‑ink) displays.
 
-The server periodically selects photos from configured sources, processes them, and pushes the result to networked e‑ink frames over HTTP.
+The server periodically selects photos from configured sources, processes them, and pushes the result to networked e‑ink frames over HTTP. Firmware for an ESP32-based receiving frame is in [`photoframe_arduino/`](photoframe_arduino/README.md).
+
+The HTTP API and web UI have no authentication, and the API can rewrite the configuration (including source credentials). Run the server only on a trusted network.
 
 <img width="700" alt="Configuration UI" src="screenshot.png" />
 
@@ -64,7 +66,7 @@ By default the Rust binary embeds and serves the Next.js UI at `/` using a cargo
 
 Build steps:
 
-- Build the UI once as a static export (Next.js 14):
+- Build the UI once as a static export (Next.js 16):
 	- `npm install --prefix photoframe-nextjs`
 	- `npm run build --prefix photoframe-nextjs` (produces `photoframe-nextjs/out`)
 - Build and run the server:

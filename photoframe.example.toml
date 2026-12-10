@@ -23,7 +23,7 @@ max_height = 1600
 dummy = true
 
 # HTTP endpoint to upload the final image to the frame
-upload_endpoint = "http://192.168.1.12:8080/upload"
+upload_endpoint = "http://192.0.2.12:8080/upload"
 
 # Set the orientation to match how the physical frame is mounted.
 # This affects how images are selected from the image sources. Only images with
@@ -65,24 +65,26 @@ right = 8
 top = 16
 bottom = 12
 
+# Ranges: brightness and contrast -50..50, saturation -0.25..0.25,
+# sharpness -5..5 (negative values blur). 0 means unchanged.
 [photoframes.living_room.adjustments]
-brightness = 0.05
-contrast = 0.10
+brightness = 5
+contrast = 10
 saturation = 0.20
-sharpness = 0.15
+sharpness = 1.0
 
 [photoframes.living_room.timestamp]
 enabled = true
 position = "bottom_right"
 font_size = 20.0
-background = "white"
+color = "white_background" # or black_background, transparent_white_text, transparent_black_text, transparent_auto_text
 full_width_banner = false
 
 [photoframes.hallway]
 # Don't actually upload anything to the frame if set to true
 dummy = true
 
-upload_endpoint = "http://192.168.1.43:8080/upload"
+upload_endpoint = "http://192.0.2.43:8080/upload"
 
 orientation = "portrait"
 
@@ -117,16 +119,16 @@ top = 10
 bottom = 10
 
 [photoframes.hallway.adjustments]
-brightness = 0.00
-contrast = 0.05
+brightness = 0
+contrast = 5
 saturation = 0.10
-sharpness = 0.10
+sharpness = 0.5
 
 [photoframes.hallway.timestamp]
 enabled = true
 position = "bottom_center"
 font_size = 24.0
-background = "black"
+color = "black_background"
 full_width_banner = true
 banner_height = 40
 
@@ -138,7 +140,7 @@ banner_height = 40
 kind = "filesystem"
 
 [sources.local_favorites.filesystem]
-glob = "C:/photos/favorites/**/*.jpg"
+glob = "/photos/favorites/**/*.jpg"
 order = "random"
 
 [sources.family_album]
@@ -151,7 +153,4 @@ order = "random"
 # How many pages to fetch per filter (default 1). Increase to crawl more than 1000 assets.
 # Stops early if a page returns no items.
 max_pages = 3
-filters = { personIds = [
-	"ff59fc83-9f62-4455-8687-6caa4884fb0a",
-	"8d34adbb-bde8-4158-a1b9-fe96375e5e82",
-] }
+filters = { personIds = ["PERSON_UUID_1", "PERSON_UUID_2"] }
