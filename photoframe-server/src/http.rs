@@ -563,8 +563,21 @@ pub async fn serve(app: Router, bind: Option<String>) -> anyhow::Result<()> {
     let bind_addr = bind.unwrap_or_else(|| "0.0.0.0:8080".to_string());
     let addr: SocketAddr = bind_addr.parse()?;
     tracing::info!(addr=%addr, "starting http server");
-    axum::serve(tokio::net::TcpListener::bind(addr).await?, app).await?;
+    axum::serve(tokio::net::TcpListener::bind(addr).await?, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
+}
+
+/// Resolves on Ctrl-C or SIGTERM (what a container runtime sends on stop).
+async fn shutdown_signal() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("install SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+    tracing::info!("shutting down");
 }
 
 pub async fn preview_frame(
