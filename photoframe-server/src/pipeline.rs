@@ -97,12 +97,9 @@ pub fn process_from_scaled(params: ProcessParams) -> Result<(u32, u32, Vec<u8>)>
     Ok((w, h, img.to_rgba8().into_raw()))
 }
 
-// (moved below) scale_and_pad_only now delegates to scale_and_pad_with_rect
-
 pub(crate) fn apply_adjustments_fast(img: DynamicImage, adj: Option<&Adjustments>) -> DynamicImage {
     let Some(a) = adj else { return img };
     let mut buf = img.to_rgba8();
-    // dimensions captured implicitly by buf.width()/height() as needed
     // Precompute coefficients
     let b_off: f32 = a.brightness.clamp(-255.0, 255.0);
     // Contrast using common formula mapped from [-50,50] to [-255,255] domain if needed.
@@ -162,52 +159,7 @@ pub fn scale_and_pad_with_rect(
     frame: &PhotoFrame,
     base: &DynamicImage,
 ) -> (DynamicImage, (u32, u32, u32, u32)) {
-    let Some(panel_w) = frame.panel_width else {
-        return (base.clone(), (0, 0, base.width(), base.height()));
-    };
-    let Some(panel_h) = frame.panel_height else {
-        return (base.clone(), (0, 0, base.width(), base.height()));
-    };
-    // Derive "view canvas" from native panel dims and configured orientation.
-    // Landscape => wide (max,min), Portrait => tall (min,max)
-    let orient = frame.orientation.unwrap_or_default();
-    let (view_w, view_h) = match orient {
-        crate::config::Orientation::Landscape => (panel_w.max(panel_h), panel_w.min(panel_h)),
-        crate::config::Orientation::Portrait => (panel_w.min(panel_h), panel_w.max(panel_h)),
-    };
-    let os = frame.overscan.clone().unwrap_or_default();
-    let pad_left = os.left.max(0) as u32;
-    let pad_right = os.right.max(0) as u32;
-    let pad_top = os.top.max(0) as u32;
-    let pad_bottom = os.bottom.max(0) as u32;
-    // Overscan is in view coordinates
-    let inner_w = view_w.saturating_sub(pad_left + pad_right).max(1);
-    let inner_h = view_h.saturating_sub(pad_top + pad_bottom).max(1);
-    let resized: DynamicImage = match frame.scaling.unwrap_or_default() {
-        ScalingMode::Contain => base.resize(inner_w, inner_h, FilterType::Triangle),
-        ScalingMode::Cover => base.resize_to_fill(inner_w, inner_h, FilterType::Triangle),
-    };
-    let mut inner_canvas: ImageBuffer<Rgba<u8>, Vec<u8>> =
-        ImageBuffer::from_pixel(inner_w, inner_h, Rgba([255, 255, 255, 255]));
-    let off_x = ((inner_w as i32 - resized.width() as i32) / 2).max(0) as u32;
-    let off_y = ((inner_h as i32 - resized.height() as i32) / 2).max(0) as u32;
-    image::imageops::overlay(&mut inner_canvas, &resized, off_x as i64, off_y as i64);
-    let mut final_canvas: ImageBuffer<Rgba<u8>, Vec<u8>> =
-        ImageBuffer::from_pixel(view_w, view_h, Rgba([255, 255, 255, 255]));
-    image::imageops::overlay(
-        &mut final_canvas,
-        &DynamicImage::ImageRgba8(inner_canvas.clone()),
-        pad_left as i64,
-        pad_top as i64,
-    );
-    let content_x = pad_left + off_x;
-    let content_y = pad_top + off_y;
-    let content_w = resized.width();
-    let content_h = resized.height();
-    (
-        DynamicImage::ImageRgba8(final_canvas),
-        (content_x, content_y, content_w, content_h),
-    )
+    scale_and_pad_with_rect_internal(frame, base, None)
 }
 
 /// Keep legacy helper signature but ignore the rect.
@@ -216,19 +168,29 @@ pub fn scale_and_pad_only(frame: &PhotoFrame, base: &DynamicImage) -> DynamicIma
     img
 }
 
-/// Calculate reduced height for banner mode.
+/// View canvas size: native panel dims rotated to the configured orientation.
+/// Landscape => wide (max,min), Portrait => tall (min,max).
+fn view_dims(frame: &PhotoFrame) -> Option<(u32, u32)> {
+    let (w, h) = (frame.panel_width?, frame.panel_height?);
+    Some(match frame.orientation.unwrap_or_default() {
+        crate::config::Orientation::Landscape => (w.max(h), w.min(h)),
+        crate::config::Orientation::Portrait => (w.min(h), w.max(h)),
+    })
+}
+
+/// Height of the image area above or below a full-width banner, in view coordinates.
 fn calculate_reduced_height_for_banner(
     frame: &PhotoFrame,
     timestamp: &crate::config::Timestamp,
 ) -> Option<u32> {
-    let panel_h = frame.panel_height?;
+    let (_, view_h) = view_dims(frame)?;
     let font_size = timestamp.font_size.unwrap_or(24.0);
     let padding = 8u32;
     let banner_height = timestamp
         .banner_height
         .unwrap_or(font_size as u32 + (padding * 2));
 
-    Some(panel_h.saturating_sub(banner_height))
+    Some(view_h.saturating_sub(banner_height))
 }
 
 /// Modified scale_and_pad_with_rect that supports reduced height for banner mode.
@@ -237,11 +199,7 @@ pub fn scale_and_pad_with_rect_reduced(
     base: &DynamicImage,
     reduced_height: Option<u32>,
 ) -> (DynamicImage, (u32, u32, u32, u32)) {
-    if reduced_height.is_some() {
-        scale_and_pad_with_rect_internal(frame, base, reduced_height)
-    } else {
-        scale_and_pad_with_rect(frame, base)
-    }
+    scale_and_pad_with_rect_internal(frame, base, reduced_height)
 }
 
 /// Internal function that handles both normal and reduced height scaling.
@@ -250,29 +208,10 @@ fn scale_and_pad_with_rect_internal(
     base: &DynamicImage,
     reduced_height: Option<u32>,
 ) -> (DynamicImage, (u32, u32, u32, u32)) {
-    let Some(panel_w) = frame.panel_width else {
+    let Some((view_w, full_view_h)) = view_dims(frame) else {
         return (base.clone(), (0, 0, base.width(), base.height()));
     };
-    let Some(panel_h) = frame.panel_height else {
-        return (base.clone(), (0, 0, base.width(), base.height()));
-    };
-
-    // Use reduced height if provided, otherwise use full panel height
-    let effective_panel_h = reduced_height.unwrap_or(panel_h);
-
-    // Derive "view canvas" from native panel dims and configured orientation.
-    // Landscape => wide (max,min), Portrait => tall (min,max)
-    let orient = frame.orientation.unwrap_or_default();
-    let (view_w, view_h) = match orient {
-        crate::config::Orientation::Landscape => (
-            panel_w.max(effective_panel_h),
-            panel_w.min(effective_panel_h),
-        ),
-        crate::config::Orientation::Portrait => (
-            panel_w.min(effective_panel_h),
-            panel_w.max(effective_panel_h),
-        ),
-    };
+    let view_h = reduced_height.unwrap_or(full_view_h);
     let os = frame.overscan.clone().unwrap_or_default();
     let pad_left = os.left.max(0) as u32;
     let pad_right = os.right.max(0) as u32;
@@ -306,4 +245,36 @@ fn scale_and_pad_with_rect_internal(
         DynamicImage::ImageRgba8(final_canvas),
         (content_x, content_y, content_w, content_h),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(orientation: &str) -> PhotoFrame {
+        serde_json::from_value(serde_json::json!({
+            "orientation": orientation,
+            "panel_width": 1448,
+            "panel_height": 1072,
+            "timestamp": { "enabled": true, "full_width_banner": true, "banner_height": 40 },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn full_width_banner_keeps_the_view_size() {
+        let base = DynamicImage::new_rgba8(600, 400);
+        let date = Some(chrono::Utc::now());
+        for (orientation, size) in [("landscape", (1448, 1072)), ("portrait", (1072, 1448))] {
+            let f = frame(orientation);
+            let (w, h, _) = process(ProcessParams {
+                frame: &f,
+                base: &base,
+                palette: None,
+                date_taken: date,
+            })
+            .unwrap();
+            assert_eq!((w, h), size, "{orientation}");
+        }
+    }
 }
