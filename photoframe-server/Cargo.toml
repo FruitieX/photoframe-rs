@@ -45,7 +45,7 @@ rust-embed = { version = "=8.14.0", optional = true, features = [
 ] }
 mime = "=0.3.18"
 ab_glyph = "=0.2.32"
-chrono = { version = "=0.4.45", features = ["serde"] }
+chrono = { version = "=0.4.46", features = ["serde"] }
 chrono-tz = "=0.10.4"
 prometheus = { version = "=0.14.0", default-features = false }
 
