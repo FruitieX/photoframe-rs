@@ -19,8 +19,8 @@ tokio = { version = "=1.54.2", features = [
 axum = { version = "=0.8.9", features = ["json", "multipart"] }
 tower-http = { version = "=0.7.1", features = ["cors", "trace"] }
 tokio-cron-scheduler = "=0.15.1"
-tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", features = ["fmt", "env-filter"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["fmt", "env-filter"] }
 croner = { version = "=5.0.2", features = ["serde"] }
 glob = "=0.3.4"
 rand = { version = "=0.10.5", features = ["std"] }
