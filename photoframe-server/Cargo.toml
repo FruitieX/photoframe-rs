@@ -28,7 +28,7 @@ image = { version = "=0.25.10", default-features = false, features = [
 	"png",
 	"jpeg",
 ] }
-async-trait = "=0.1.95"
+async-trait = "=0.1.96"
 parking_lot = "=0.13.0"
 reqwest = { version = "=0.13.6", default-features = false, features = [
 	"json",
